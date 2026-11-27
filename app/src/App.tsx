@@ -4,7 +4,8 @@ import { useLive } from './lib/useLive';
 import { startAutoSync } from './lib/sync';
 import { CoinBurst } from './components/CoinBurst';
 import { UpdateBanner } from './components/UpdateBanner';
-import { settlePomodoro } from './lib/pomodoro';
+import { flushStudy, settlePomodoro } from './lib/pomodoro';
+import { applyBackfill } from './db/repo';
 import { getTimer } from './lib/timerStore';
 import { Benvenuta } from './pages/Benvenuta';
 import { Impostazioni } from './pages/Impostazioni';
@@ -27,17 +28,32 @@ export function App() {
   const settings = useLive(() => db.settings.get(1), []);
   const ready = settings?.welcomeDone === true;
 
-  // Pomodoro: credita moedinhas, toca o som e para no fim da pausa, em qualquer tela do app.
+  // Cronômetro, em qualquer tela do app: fecha os pomodoros (moedinhas, som, pausa) e GRAVA o
+  // tempo estudado sem depender do "Stop": a cada 5 min, ao sair do app e no fim de cada pomodoro.
   useEffect(() => {
+    let lastFlush = Date.now();
     const tick = () => {
-      if (getTimer()?.mode === 'pomodoro') void settlePomodoro();
+      const t = getTimer();
+      if (!t) return;
+      if (t.mode === 'pomodoro') void settlePomodoro();
+      if (t.running && Date.now() - lastFlush >= 5 * 60_000) {
+        lastFlush = Date.now();
+        void flushStudy();
+      }
     };
-    tick();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') void flushStudy(Date.now(), 15_000);
+      else tick();
+    };
+    // ao abrir: grava o que ficou de antes (ex.: sessão parada desde ontem)
+    void flushStudy(Date.now(), 1000).then(() => tick());
     const i = setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onVisibility);
     return () => {
       clearInterval(i);
-      document.removeEventListener('visibilitychange', tick);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onVisibility);
     };
   }, []);
 
@@ -62,6 +78,10 @@ export function App() {
   useEffect(() => {
     const run = () =>
       void ensureSettings()
+        // grava o estudo pendente e recupera anteontem e ontem (25 e 26/11), não gravados
+        // quando o tempo só era salvo no "Stop" (uma vez só)
+        .then(() => flushStudy(Date.now(), 1000))
+        .then(() => applyBackfill('dias-2026-11-25-26', ['2026-11-25', '2026-11-26']))
         .then(() => dailyReplan())
         .then(() => awardCoins())
         .then(() => import('./db/quizRepo'))

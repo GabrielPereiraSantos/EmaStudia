@@ -294,3 +294,70 @@ export async function deleteStudy(id: number, today: ISODate = todayISO()) {
   });
   await rebalanceAll(today);
 }
+
+/**
+ * Soma tempo a uma sessão já gravada (mesmo cronômetro, mesmo dia) ou cria uma nova.
+ * Devolve o id da linha. Conta igual para os 30 min.
+ */
+export async function addOrExtendSession(
+  rowId: number | undefined,
+  studyId: number,
+  date: ISODate,
+  durationSec: number,
+  mode: Session['mode'],
+  startedAt: string,
+): Promise<number> {
+  const sec = Math.round(durationSec);
+  const id = await db.transaction('rw', db.sessions, async () => {
+    const row = rowId != null ? await db.sessions.get(rowId) : undefined;
+    if (row && row.date === date && row.studyId === studyId) {
+      await db.sessions.update(rowId!, { durationSec: row.durationSec + sec });
+      return rowId!;
+    }
+    return (await db.sessions.add({ studyId, date, startedAt, durationSec: sec, mode })) as number;
+  });
+  await awardCoins();
+  return id;
+}
+
+/**
+ * Aplica uma vez a recuperação de dias estudados que não foram gravados (ex.: 25 e 26/11/2026,
+ * quando o tempo só era salvo no "Stop"). Fica marcada em Settings.backfills.
+ */
+export async function applyBackfill(key: string, dates: ISODate[]) {
+  const { backfillPlan } = await import('../plan/backfill');
+  // tudo numa transação: duas aberturas ao mesmo tempo não aplicam duas vezes
+  const added = await db.transaction(
+    'rw',
+    db.settings,
+    db.sessions,
+    db.studies,
+    db.planDays,
+    async () => {
+      const settings = await db.settings.get(1);
+      if (!settings || settings.backfills?.includes(key)) return 0;
+      // só depois que as datas passaram e com algum estudo cadastrado (senão tenta de novo depois)
+      if (!dates.every((d) => d < todayISO())) return 0;
+      const [sessions, studies, days] = await Promise.all([
+        db.sessions.toArray(),
+        db.studies.toArray(),
+        db.planDays.toArray(),
+      ]);
+      if (!studies.length) return 0;
+      const plan = backfillPlan(dates, sessions, studies, days);
+      for (const p of plan)
+        await db.sessions.add({
+          studyId: p.studyId,
+          date: p.date,
+          startedAt: `${p.date}T12:00:00.000Z`,
+          durationSec: p.seconds,
+          mode: 'libero',
+          manual: true,
+        });
+      await db.settings.update(1, { backfills: [...(settings.backfills ?? []), key] });
+      return plan.length;
+    },
+  );
+  if (added) await awardCoins(); // a sequência pode render o bônus
+  return added;
+}

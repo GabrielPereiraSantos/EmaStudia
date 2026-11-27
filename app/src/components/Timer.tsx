@@ -1,19 +1,8 @@
 import { useEffect, useState } from 'react';
-import { addSession } from '../db/repo';
-import { toISO } from '../lib/dates';
-import { cancelPomodoroAlert, settlePomodoro, syncPomodoroAlert } from '../lib/pomodoro';
+import { pauseStudy, resumeStudy, startStudy, stopStudy } from '../lib/pomodoro';
 import { unlockSound } from '../lib/sound';
-import {
-  formatClock,
-  nextPomodoro,
-  pauseTimer,
-  resumeTimer,
-  startTimer,
-  timerView,
-  type TimerMode,
-  type TimerState,
-} from '../lib/timer';
-import { setTimer, useTimerState } from '../lib/timerStore';
+import { formatClock, timerView, type TimerMode } from '../lib/timer';
+import { useTimerState } from '../lib/timerStore';
 
 const R = 92;
 const C = 2 * Math.PI * R;
@@ -48,39 +37,21 @@ export function Timer({ studyId, workMin, breakMin, otherStudy, onSaved }: Props
   const cfg = { workMin, breakMin };
   const view = mine ? timerView(mine, mine.running ? now : (mine.startedAt ?? now), cfg) : null;
 
-  /** Muda o cronômetro e reagenda (ou cancela) a notificação de fim no Worker. */
-  const apply = (next: TimerState | null) => {
-    setTimer(next);
-    setNow(Date.now());
-    void syncPomodoroAlert(next);
-  };
-
   const begin = (mode: TimerMode) => {
     setMsg('');
     if (mode === 'pomodoro') unlockSound(); // iOS: o som do fim só toca se liberado num toque
-    apply(startTimer(studyId, mode, Date.now()));
+    void startStudy(studyId, mode).then(() => setNow(Date.now()));
   };
 
+  // O tempo é gravado sozinho (fim de cada pomodoro, pausa, ao sair do app e a cada 5 min).
+  // O Stop grava o que falta e encerra a sessão.
   const stop = async () => {
     if (!mine) return;
-    await settlePomodoro(); // credita um pomodoro que tenha acabado antes do Stop
-    const v = timerView(mine, Date.now(), cfg);
-    const sec = Math.floor(v.studiedMs / 1000);
-    setTimer(null);
-    void cancelPomodoroAlert();
-    if (sec < 60) {
+    const min = await stopStudy();
+    if (min === null) {
       setMsg('Sessione troppo breve (meno di 1 minuto): non salvata.');
       return;
     }
-    await addSession(
-      studyId,
-      toISO(new Date(mine.sessionStart)),
-      sec,
-      mine.mode,
-      false,
-      mine.sessionStart,
-    );
-    const min = Math.round(sec / 60);
     setMsg(`Sessione salvata: ${min} min.`);
     onSaved?.(min);
   };
@@ -166,7 +137,7 @@ export function Timer({ studyId, workMin, breakMin, otherStudy, onSaved }: Props
                 <button
                   type="button"
                   className="t-main"
-                  onClick={() => apply(pauseTimer(mine, Date.now(), cfg))}
+                  onClick={() => void pauseStudy().then(() => setNow(Date.now()))}
                 >
                   <svg
                     width="18"
@@ -184,13 +155,8 @@ export function Timer({ studyId, workMin, breakMin, otherStudy, onSaved }: Props
                   type="button"
                   className="t-main"
                   onClick={() => {
-                    if (view?.waitingNext) {
-                      unlockSound();
-                      apply(nextPomodoro(mine, Date.now(), cfg));
-                    } else {
-                      if (mine.mode === 'pomodoro') unlockSound();
-                      apply(resumeTimer(mine, Date.now()));
-                    }
+                    if (mine.mode === 'pomodoro') unlockSound();
+                    void resumeStudy().then(() => setNow(Date.now()));
                   }}
                 >
                   <svg

@@ -15,6 +15,10 @@ export interface TimerState {
   pomodoros?: number;
   /** Pomodoro: quantos pomodoros completos já renderam moedinhas. */
   awarded?: number;
+  /** Tempo estudado (ms) desta sessão que já foi gravado como sessão no banco. */
+  savedMs?: number;
+  /** Linha da sessão no banco para cada dia (o tempo do mesmo dia vai somando na mesma linha). */
+  rows?: Record<string, number>;
 }
 
 export interface TimerConfig {
@@ -122,6 +126,31 @@ export function currentWorkEnd(s: TimerState, now: number, cfg: TimerConfig): nu
   const v = timerView(s, now, cfg);
   if (v.phase !== 'studio' || v.waitingNext) return null;
   return now + (v.phaseTotalMs! - v.phaseMs);
+}
+
+/**
+ * Tempo estudado ainda não gravado e QUANDO ele terminou (para gravar no dia certo).
+ * - rodando, estudando: termina agora;
+ * - rodando, na pausa do pomodoro: terminou no fim do último estudo;
+ * - parado: estimado por início da sessão + tempo acumulado (estados antigos, sem gravação).
+ */
+export function unsavedStudy(
+  s: TimerState,
+  now: number,
+  cfg: TimerConfig,
+): { ms: number; endedAt: number } {
+  const v = timerView(s, now, cfg);
+  const ms = Math.max(0, v.studiedMs - (s.savedMs ?? 0));
+  let endedAt = now;
+  if (!s.running || s.startedAt == null) {
+    endedAt = Math.min(now, Date.parse(s.sessionStart) + s.accMs);
+  } else if (s.mode === 'pomodoro' && v.phase === 'pausa') {
+    const { work, cycle } = phaseLengths(cfg);
+    const done = completedPomodoros(s, now, cfg);
+    const point = (done - 1) * cycle + work;
+    if (done > 0 && point >= s.accMs) endedAt = s.startedAt + (point - s.accMs);
+  }
+  return { ms, endedAt: Number.isFinite(endedAt) ? endedAt : now };
 }
 
 /** Fim detectado com o app na tela há no máximo isto: toca o som e cancela a notificação. */

@@ -168,6 +168,8 @@ export interface Settings {
   lastBackupAt?: string;
   /** Último dia em que o plano foi refeito na primeira abertura. */
   lastDailyReplan?: ISODate;
+  /** Recuperações de dias estudados já aplicadas (uma vez só). */
+  backfills?: string[];
   /** Benvenuta concluída (código de acesso salvo). */
   welcomeDone?: boolean;
 }
